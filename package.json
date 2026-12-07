@@ -6,7 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "next typegen && tsc --noEmit",
+    "check": "ultracite check",
+    "fix": "ultracite fix"
   },
   "dependencies": {
     "next": "16.5.0",
@@ -14,14 +20,23 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@interfere/landmines": "^0.1.1",
+    "@shadcn/lint": "^0.2.5",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^10",
-    "eslint-config-next": "16.5.0",
+    "eslint-plugin-github": "6.1.2",
+    "eslint-plugin-jsdoc": "^65.7.2",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "eslint-plugin-tsdoc": "^0.5.4",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.96.0",
+    "oxlint-plugin-react-doctor": "^0.9.23",
+    "oxlint-tsgolint": "^7.0.2009",
     "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "typescript": "^5",
+    "ultracite": "8.3.2"
   },
   "packageManager": "pnpm@11.26.0"
 }
