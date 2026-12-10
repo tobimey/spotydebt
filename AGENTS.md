@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Spotyfav is a small Spotify companion app for cleaning up your liked songs. You sign in with Spotify (via Better Auth, using your own Spotify developer app credentials), see the song currently playing on your Spotify account, and add it to or remove it from your favorites.
+Spotydebt is a small Spotify companion app for cleaning up your liked songs. You sign in with Spotify (via Better Auth, using your own Spotify developer app credentials), see the song currently playing on your Spotify account, and add it to or remove it from your favorites.
 
 <!-- added by ace -->
 

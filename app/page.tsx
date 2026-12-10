@@ -36,7 +36,7 @@ export default function HomePage() {
       <main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-6 px-6 py-12">
         <header className="flex items-center justify-between">
           <h1 className="font-heading text-2xl font-semibold tracking-wider uppercase">
-            Spotyfav
+            Spotydebt
           </h1>
         </header>
         <Suspense fallback={<PlayerFallback />}>

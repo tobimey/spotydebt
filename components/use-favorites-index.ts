@@ -11,7 +11,7 @@ import {
 } from "@/lib/spotify-types";
 
 const FAVORITES_INDEX_URL = "/api/spotify/favorites-index";
-const STORAGE_KEY = "spotyfav:favorites-index:v1";
+const STORAGE_KEY = "spotydebt:favorites-index:v1";
 const FULL_REBUILD_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const PAGE_DELAY_MS = 250;
 const MS_PER_SECOND = 1000;

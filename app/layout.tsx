@@ -21,9 +21,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  appleWebApp: { statusBarStyle: "black-translucent", title: "Spotyfav" },
+  appleWebApp: { statusBarStyle: "black-translucent", title: "Spotydebt" },
   description: "Clean up your Spotify favorites while you listen.",
-  title: "Spotyfav",
+  title: "Spotydebt",
 };
 
 export const viewport: Viewport = {

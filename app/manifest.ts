@@ -3,7 +3,7 @@ import type { MetadataRoute } from "next";
 import { APP_BACKGROUND_COLOR } from "@/lib/app-icon";
 
 /**
- * Web app manifest so Spotyfav can be installed to a phone's home screen or as a desktop app.
+ * Web app manifest so Spotydebt can be installed to a phone's home screen or as a desktop app.
  *
  * @returns The manifest.
  */
@@ -21,8 +21,8 @@ export default function manifest(): MetadataRoute.Manifest {
         type: "image/png",
       },
     ],
-    name: "Spotyfav",
-    short_name: "Spotyfav",
+    name: "Spotydebt",
+    short_name: "Spotydebt",
     start_url: "/",
     theme_color: APP_BACKGROUND_COLOR,
   };

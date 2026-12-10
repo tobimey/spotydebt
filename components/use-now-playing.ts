@@ -330,7 +330,7 @@ export const useNowPlaying = () => {
       if (!parsed.success) {
         setView({
           kind: "error",
-          message: "Received an unexpected response from Spotyfav.",
+          message: "Received an unexpected response from Spotydebt.",
         });
         scheduleRefresh(ERROR_RETRY_MS);
 
@@ -366,7 +366,7 @@ export const useNowPlaying = () => {
 
       setView({
         kind: "error",
-        message: "Could not reach Spotyfav. Check your connection and retry.",
+        message: "Could not reach Spotydebt. Check your connection and retry.",
       });
       scheduleRefresh(ERROR_RETRY_MS);
     }
