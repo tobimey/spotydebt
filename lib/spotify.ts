@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { HTTP_STATUS, parseRetryAfterSeconds } from "@/lib/http";
 import type {
   FavoriteMutationResponse,
+  FavoritesIndexEntry,
   NowPlayingResponse,
   SkipResponse,
   StartPlaybackResponse,
@@ -12,6 +13,7 @@ import type {
 
 const SPOTIFY_API_BASE = "https://api.spotify.com/v1";
 const SPOTIFY_TIMEOUT_MS = 8000;
+const FAVORITES_PAGE_SIZE = 50;
 
 const spotifyImageSchema = z.object({
   url: z.string().optional(),
@@ -30,6 +32,7 @@ const spotifyTrackItemSchema = z.object({
     .optional(),
   artists: z.array(spotifyArtistSchema).optional(),
   duration_ms: z.number().optional(),
+  external_ids: z.object({ isrc: z.string().optional() }).optional(),
   id: z.string().optional(),
   name: z.string().optional(),
   type: z.string().optional(),
@@ -43,6 +46,21 @@ const spotifyCurrentlyPlayingSchema = z.object({
 });
 
 const spotifyContainsSchema = z.array(z.boolean()).min(1);
+
+const spotifySavedTracksPageSchema = z.object({
+  items: z.array(
+    z.object({
+      track: z
+        .object({
+          external_ids: z.object({ isrc: z.string().optional() }).optional(),
+          id: z.string().nullable().optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+  ),
+  next: z.string().nullable().optional(),
+});
 
 /**
  * Error thrown when a Spotify Web API request fails.
@@ -106,10 +124,12 @@ const spotifyFetch = async (
   }
 };
 
-const buildTrackUriQuery = (trackId: string) => {
-  const trackUri = `spotify:track:${trackId}`;
+const buildTrackUriQuery = (trackIds: string[]) => {
+  const trackUris = trackIds.map((trackId) =>
+    encodeURIComponent(`spotify:track:${trackId}`)
+  );
 
-  return `uris=${encodeURIComponent(trackUri)}`;
+  return `uris=${trackUris.join(",")}`;
 };
 
 const pickAlbumImageUrl = (
@@ -146,9 +166,12 @@ export const getSpotifyAccessToken = async (requestHeaders: Headers) => {
   }
 };
 
+const normalizeIsrc = (isrc: string | undefined) =>
+  isrc === undefined || isrc === "" ? null : isrc.toUpperCase();
+
 const isTrackFavorite = async (accessToken: string, trackId: string) => {
   const response = await spotifyFetch(
-    `/me/library/contains?${buildTrackUriQuery(trackId)}`,
+    `/me/library/contains?${buildTrackUriQuery([trackId])}`,
     accessToken
   );
 
@@ -169,6 +192,14 @@ const isTrackFavorite = async (accessToken: string, trackId: string) => {
   }
 
   return parsed.data[0] ?? false;
+};
+
+const toFavoriteTrackIds = (trackId: string, isFavorite: boolean | null) => {
+  if (isFavorite === null) {
+    return null;
+  }
+
+  return isFavorite ? [trackId] : [];
 };
 
 /**
@@ -243,12 +274,69 @@ export const getNowPlaying = async (
       albumName: item.album?.name ?? "",
       durationMs: item.duration_ms ?? 0,
       id: item.id,
+      favoriteTrackIds: toFavoriteTrackIds(item.id, favorite),
       isFavorite: favorite,
+      isrc: normalizeIsrc(item.external_ids?.isrc),
       isPlaying: payload.is_playing === true,
       name: item.name ?? "Unknown track",
       progressMs: payload.progress_ms ?? 0,
     },
   } satisfies NowPlayingResponse;
+};
+
+/**
+ * Fetches one page of the user's favorites, newest first, as track ID and ISRC pairs.
+ * Favorites without an ISRC (such as local files) are left out.
+ *
+ * @param accessToken - Valid Spotify OAuth access token.
+ * @param offset - Index of the first favorite to return.
+ * @returns The page's favorites and the offset of the next page, or null on the last page.
+ */
+export const getFavoritesIndexPage = async (
+  accessToken: string,
+  offset: number
+) => {
+  const query = new URLSearchParams({
+    limit: String(FAVORITES_PAGE_SIZE),
+    offset: String(offset),
+  });
+
+  const response = await spotifyFetch(
+    `/me/tracks?${query.toString()}`,
+    accessToken
+  );
+
+  if (!response.ok) {
+    throw createSpotifyError(response, "Could not load your favorites.");
+  }
+
+  const parsed = spotifySavedTracksPageSchema.safeParse(await response.json());
+
+  if (!parsed.success) {
+    throw new SpotifyApiError(
+      "Unexpected response from Spotify favorites.",
+      HTTP_STATUS.BAD_GATEWAY
+    );
+  }
+
+  const items: FavoritesIndexEntry[] = [];
+
+  for (const { track } of parsed.data.items) {
+    const id = track?.id;
+    const isrc = normalizeIsrc(track?.external_ids?.isrc);
+
+    if (id !== null && id !== undefined && id !== "" && isrc !== null) {
+      items.push({ id, isrc });
+    }
+  }
+
+  const hasNextPage =
+    parsed.data.next !== null && parsed.data.next !== undefined;
+
+  return {
+    items,
+    nextOffset: hasNextPage ? offset + parsed.data.items.length : null,
+  };
 };
 
 /**
@@ -262,7 +350,7 @@ export const addTrackToFavorites = async (
   trackId: string
 ) => {
   const response = await spotifyFetch(
-    `/me/library?${buildTrackUriQuery(trackId)}`,
+    `/me/library?${buildTrackUriQuery([trackId])}`,
     accessToken,
     { method: "PUT" }
   );
@@ -320,19 +408,19 @@ export const skipToNextTrack = async (accessToken: string) => {
 };
 
 /**
- * Removes a track from the user's Spotify favorites and attempts to skip to the next song.
- * If skipping fails, the track stays removed and a warning note is returned.
+ * Removes tracks from the user's Spotify favorites and attempts to skip to the next song.
+ * If skipping fails, the tracks stay removed and a warning note is returned.
  *
  * @param accessToken - Valid Spotify OAuth access token.
- * @param trackId - Spotify track ID.
+ * @param trackIds - Spotify track IDs: the playing track and any saved release of the same recording.
  * @returns Favorite state and whether the skip succeeded.
  */
 export const removeTrackFromFavoritesAndSkip = async (
   accessToken: string,
-  trackId: string
+  trackIds: string[]
 ) => {
   const removeResponse = await spotifyFetch(
-    `/me/library?${buildTrackUriQuery(trackId)}`,
+    `/me/library?${buildTrackUriQuery(trackIds)}`,
     accessToken,
     { method: "DELETE" }
   );

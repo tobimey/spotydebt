@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { z } from "zod";
 
+import { useFavoritesIndex } from "@/components/use-favorites-index";
 import {
   HTTP_STATUS,
   parseRetryAfterSeconds,
@@ -60,6 +61,7 @@ const warningNote = (message: string) =>
 
 interface KnownFavorite {
   checkedAt: number;
+  favoriteTrackIds: string[];
   isFavorite: boolean;
   trackId: string;
 }
@@ -98,8 +100,17 @@ const computeNextRefreshMs = (data: NowPlayingState) => {
   );
 };
 
-const toKnownFavorite = (trackId: string, isFavorite: boolean) =>
-  ({ checkedAt: Date.now(), isFavorite, trackId }) satisfies KnownFavorite;
+const toKnownFavorite = (
+  trackId: string,
+  isFavorite: boolean,
+  favoriteTrackIds: string[]
+) =>
+  ({
+    checkedAt: Date.now(),
+    favoriteTrackIds,
+    isFavorite,
+    trackId,
+  }) satisfies KnownFavorite;
 
 const parseRetryAfterMs = (response: Response) =>
   parseRetryAfterSeconds(response) * MS_PER_SECOND;
@@ -130,18 +141,48 @@ const fillInSkippedFavoriteStatus = (
     return data satisfies NowPlayingState;
   }
 
-  const isFavorite =
-    data.track.isFavorite ??
-    (known?.trackId === data.track.id ? known.isFavorite : null);
+  const knownMatch = known?.trackId === data.track.id ? known : null;
+  const isFavorite = data.track.isFavorite ?? knownMatch?.isFavorite ?? null;
 
-  if (isFavorite === null) {
+  const favoriteTrackIds =
+    data.track.favoriteTrackIds ?? knownMatch?.favoriteTrackIds ?? null;
+
+  if (isFavorite === null || favoriteTrackIds === null) {
     return null;
   }
 
   return {
     status: "track",
-    track: { ...data.track, isFavorite },
+    track: { ...data.track, favoriteTrackIds, isFavorite },
   } satisfies NowPlayingState;
+};
+
+const withSavedReleases = (
+  view: NowPlayingViewState,
+  getSavedTrackIds: (isrc: string | null) => readonly string[]
+) => {
+  if (view.kind !== "ready" || view.data.status !== "track") {
+    return view;
+  }
+
+  const { track } = view.data;
+  const savedReleaseIds = getSavedTrackIds(track.isrc);
+
+  if (savedReleaseIds.length === 0) {
+    return view;
+  }
+
+  const favoriteTrackIds = [
+    ...new Set([...track.favoriteTrackIds, ...savedReleaseIds]),
+  ];
+
+  return {
+    data: {
+      status: "track",
+      track: { ...track, isFavorite: true, favoriteTrackIds },
+    },
+    kind: "ready",
+  } satisfies NowPlayingViewState;
 };
 
 const sendMutation = async <T>(
@@ -181,6 +222,7 @@ const sendMutation = async <T>(
  * @returns View state, mutation state, status note, and control handlers.
  */
 export const useNowPlaying = () => {
+  const { getSavedTrackIds, recordAdded, recordRemoved } = useFavoritesIndex();
   const [view, setView] = useState<NowPlayingViewState>({ kind: "loading" });
   const [isMutating, setIsMutating] = useState(false);
   const [note, setNote] = useState<Note | null>(null);
@@ -310,7 +352,8 @@ export const useNowPlaying = () => {
       if (serverCheckedFavorite && data.status === "track") {
         knownFavoriteRef.current = toKnownFavorite(
           data.track.id,
-          data.track.isFavorite
+          data.track.isFavorite,
+          data.track.favoriteTrackIds
         );
       }
 
@@ -392,17 +435,31 @@ export const useNowPlaying = () => {
 
     await runMutation({
       applyOptimisticUpdate: () => {
+        if (nextFavorite) {
+          recordAdded(track.id, track.isrc);
+        } else {
+          recordRemoved(track.favoriteTrackIds);
+        }
+
         setView({
           data: {
             status: "track",
-            track: { ...track, isFavorite: nextFavorite },
+            track: {
+              ...track,
+              favoriteTrackIds: nextFavorite ? [track.id] : [],
+              isFavorite: nextFavorite,
+            },
           },
           kind: "ready",
         });
       },
       failureMessage: "Could not update your favorites. Please try again.",
       handleSuccessAndGetRefreshDelayMs: (data) => {
-        knownFavoriteRef.current = toKnownFavorite(track.id, data.isFavorite);
+        knownFavoriteRef.current = toKnownFavorite(
+          track.id,
+          data.isFavorite,
+          data.isFavorite ? [track.id] : []
+        );
 
         if (data.skipWarning !== undefined) {
           setNote(warningNote(data.skipWarning));
@@ -412,11 +469,22 @@ export const useNowPlaying = () => {
       },
       request: async () =>
         await fetch("/api/spotify/favorites", {
-          body: JSON.stringify({ trackId: track.id }),
+          body: JSON.stringify({
+            favoriteTrackIds: track.favoriteTrackIds,
+            trackId: track.id,
+          }),
           headers: { "Content-Type": "application/json" },
           method: nextFavorite ? "PUT" : "DELETE",
         }),
       revertOptimisticUpdate: () => {
+        if (nextFavorite) {
+          recordRemoved([track.id]);
+        } else {
+          for (const id of track.favoriteTrackIds) {
+            recordAdded(id, track.isrc);
+          }
+        }
+
         setView({ data: { status: "track", track }, kind: "ready" });
       },
       schema: favoriteMutationResponseSchema,
@@ -463,14 +531,16 @@ export const useNowPlaying = () => {
     });
   };
 
+  const viewWithSavedReleases = withSavedReleases(view, getSavedTrackIds);
+
   return {
     note: note?.message ?? null,
     refresh: fetchNowPlaying,
+    view: viewWithSavedReleases,
     clearScheduledRefresh,
     isMutating,
     playFavorites,
     skipToNext,
     toggleFavorite,
-    view,
   };
 };

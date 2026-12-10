@@ -13,13 +13,13 @@ const ROUTE_OPTIONS = {
   signedOutMessage: "Sign in with Spotify to update favorites.",
 };
 
-const parseTrackId = async (request: NextRequest) => {
+const parseMutationRequest = async (request: NextRequest) => {
   try {
     const parsed = favoriteMutationRequestSchema.safeParse(
       await request.json()
     );
 
-    return parsed.success ? parsed.data.trackId : null;
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
@@ -35,29 +35,34 @@ const invalidTrackIdResponse = () =>
  * Adds the track in the `{ trackId }` body to the user's favorites.
  */
 const handlePut = withSpotifyToken(async (request, accessToken) => {
-  const trackId = await parseTrackId(request);
+  const body = await parseMutationRequest(request);
 
-  if (trackId === null) {
+  if (body === null) {
     return invalidTrackIdResponse();
   }
 
-  await addTrackToFavorites(accessToken, trackId);
+  await addTrackToFavorites(accessToken, body.trackId);
 
   return jsonNoStore({ isFavorite: true });
 }, ROUTE_OPTIONS);
 
 /**
- * Removes the track in the `{ trackId }` body from the user's favorites and skips to the next song.
+ * Removes the track in the `{ trackId, favoriteTrackIds }` body from the user's favorites
+ * (including any matched sibling or relinked release IDs) and skips to the next song.
  */
 const handleDelete = withSpotifyToken(async (request, accessToken) => {
-  const trackId = await parseTrackId(request);
+  const body = await parseMutationRequest(request);
 
-  if (trackId === null) {
+  if (body === null) {
     return invalidTrackIdResponse();
   }
 
+  const trackIds = [
+    ...new Set([body.trackId, ...(body.favoriteTrackIds ?? [])]),
+  ];
+
   return jsonNoStore(
-    await removeTrackFromFavoritesAndSkip(accessToken, trackId)
+    await removeTrackFromFavoritesAndSkip(accessToken, trackIds)
   );
 }, ROUTE_OPTIONS);
 

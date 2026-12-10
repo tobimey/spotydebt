@@ -7,10 +7,18 @@ const TRACK_ID_PATTERN = /^[A-Za-z0-9]{1,64}$/u;
  */
 export const trackIdSchema = z.string().regex(TRACK_ID_PATTERN);
 
+const MAX_FAVORITE_TRACK_IDS = 40;
+
 /**
- * Schema for validating the `{ trackId }` body of a favorites mutation.
+ * Schema for validating the body of a favorites mutation. `favoriteTrackIds` carries
+ * the saved releases of the playing song's recording (same ISRC), so removals delete
+ * the copy that is actually in the user's favorites.
  */
 export const favoriteMutationRequestSchema = z.object({
+  favoriteTrackIds: z
+    .array(trackIdSchema)
+    .max(MAX_FAVORITE_TRACK_IDS)
+    .optional(),
   trackId: trackIdSchema,
 });
 
@@ -28,25 +36,55 @@ export const nowPlayingTrackSchema = z.object({
   albumName: z.string(),
   artists: z.array(z.string()),
   durationMs: z.number(),
+  favoriteTrackIds: z.array(trackIdSchema),
   id: z.string(),
   isFavorite: z.boolean(),
   isPlaying: z.boolean(),
+  isrc: z.string().nullable(),
   name: z.string(),
   progressMs: z.number(),
 });
 
 /**
  * Schema for the `/api/spotify/now-playing` response payload.
- * `isFavorite` is null when the track is the one the client said it already knows.
+ * `isFavorite` and `favoriteTrackIds` are null when the track is the one the client
+ * said it already knows.
  */
 export const nowPlayingResponseSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("idle") }),
   z.object({ kind: z.string(), status: z.literal("non-track") }),
   z.object({
     status: z.literal("track"),
-    track: nowPlayingTrackSchema.extend({ isFavorite: z.boolean().nullable() }),
+    track: nowPlayingTrackSchema.extend({
+      favoriteTrackIds: z.array(trackIdSchema).nullable(),
+      isFavorite: z.boolean().nullable(),
+    }),
   }),
 ]);
+
+/**
+ * Query parameter on `/api/spotify/favorites-index` naming the first favorite to return.
+ */
+export const FAVORITES_INDEX_OFFSET_PARAM = "offset";
+
+/**
+ * Schema for one favorite in the favorites index: a saved track ID and its ISRC.
+ */
+export const favoritesIndexEntrySchema = z.object({
+  id: trackIdSchema,
+  isrc: z.string(),
+});
+
+/**
+ * Schema for the `/api/spotify/favorites-index` response payload: one page of the
+ * user's favorites, newest first. `ownerId` identifies the signed-in user so a stored
+ * index from another account is never reused.
+ */
+export const favoritesIndexPageSchema = z.object({
+  items: z.array(favoritesIndexEntrySchema),
+  nextOffset: z.number().int().nonnegative().nullable(),
+  ownerId: z.string(),
+});
 
 /**
  * Schema for the `/api/spotify/favorites` response payload.
@@ -96,6 +134,16 @@ export type NowPlayingState =
 export type FavoriteMutationResponse = z.infer<
   typeof favoriteMutationResponseSchema
 >;
+
+/**
+ * A saved track ID and its ISRC.
+ */
+export type FavoritesIndexEntry = z.infer<typeof favoritesIndexEntrySchema>;
+
+/**
+ * One page of the user's favorites returned by `/api/spotify/favorites-index`.
+ */
+export type FavoritesIndexPage = z.infer<typeof favoritesIndexPageSchema>;
 
 /**
  * Result returned by `/api/spotify/next`.

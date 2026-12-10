@@ -11,6 +11,7 @@ import {
   TrackCard,
 } from "@/components/now-playing-views";
 import { Button } from "@/components/ui/button";
+import { clearStoredFavoritesIndex } from "@/components/use-favorites-index";
 import type { KeyboardShortcutMap } from "@/components/use-keyboard-shortcuts";
 import { useKeyboardShortcuts } from "@/components/use-keyboard-shortcuts";
 import type { NowPlayingViewState } from "@/components/use-now-playing";
@@ -143,6 +144,7 @@ export const NowPlaying = ({ userName }: NowPlayingProps) => {
       return;
     }
 
+    clearStoredFavoritesIndex();
     router.push("/sign-in");
     router.refresh();
   };
