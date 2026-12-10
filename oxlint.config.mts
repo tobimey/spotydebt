@@ -55,5 +55,13 @@ export default defineConfig({
     "unicorn/no-array-callback-reference": "error",
     "unicorn/no-process-exit": "error",
   },
+  overrides: [
+    {
+      files: ["**/components/ui/**"],
+      rules: {
+        "react-doctor/only-export-components": "off",
+      },
+    },
+  ],
   settings: jsPluginSettings,
 });
