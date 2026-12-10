@@ -1,0 +1,17 @@
+{
+  "$schema": "<SCHEMA>",
+  "autonomy": {
+    "review_fixes": "obvious",
+    "ready_approved_tickets": false,
+    "close_rejected_tickets": false
+  },
+  "communication": "code",
+  "review": {
+    "require_other_model": false
+  },
+  "pull_requests": {
+    "draft": false,
+    "max_added_lines": 1000
+  },
+  "write_adrs": false
+}

@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/tobimey/ace/main/skills/ace-setup/config.schema.json",
+  "title": "Ace settings",
+  "description": "Settings for how Ace behaves in this project, in ace/config.json. A missing file or a missing key uses the default. The files in ace/ say how this project does a job. These settings say how much agents do on their own, and which optional Ace features are on.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Path or URL of this schema, so your editor checks the file and explains each key."
+    },
+    "autonomy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How much agents do without a person, split by action.",
+      "properties": {
+        "review_fixes": {
+          "type": "string",
+          "enum": ["none", "obvious", "reasonable"],
+          "default": "obvious",
+          "description": "Which findings and valid review comments ace-review (in automated runs or when asked to fix) and ace-babysit-pr fix automatically. Spec, architecture, product decisions, public contracts, and stored data changes always wait for a person.",
+          "enumDescriptions": [
+            "Fix nothing automatically; report findings or reply with proposals.",
+            "Fix only issues with one clearly correct fix (interactive reviews stay read-only and offer fixes locally).",
+            "Also pick the best fix when several fixes are reasonable."
+          ]
+        },
+        "ready_approved_tickets": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, ace-to-ticket marks tickets from a plan a person approved as ready automatically. Audit and parked tickets still wait in needs-human."
+        },
+        "close_rejected_tickets": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, ace-work-ticket closes a ticket it rejects as already done or wrong, with evidence. When false, it moves the ticket to needs-human."
+        }
+      }
+    },
+    "communication": {
+      "type": "string",
+      "enum": ["code", "product"],
+      "default": "code",
+      "description": "How Ace talks to the user in chat replies and pull request explainers. Posted pull request review comments, commits, audit tickets, and ace/ files keep code references for agents.",
+      "enumDescriptions": [
+        "Refer to files, lines, symbols, and code as needed.",
+        "Speak in user-facing behavior, flows, and glossary terms. Omit file paths, line numbers, function or symbol names, code snippets, and raw stack traces, unless the user asks for them."
+      ]
+    },
+    "ticket_tracker": {
+      "type": "string",
+      "enum": ["github-issues"],
+      "description": "A built-in ticket tracker. Without this key, Ace uses ace/TICKET_TRACKER.md when it exists, such as for Linear or Jira, and otherwise writes each ticket into the reply. With it, ace/TICKET_TRACKER.md replaces only the sections it holds.",
+      "enumDescriptions": [
+        "GitHub Issues, through the gh CLI. Ace ships how to read, open, and update tickets."
+      ]
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How ace-review runs. A review is best run by a model other than the one that built the change.",
+      "properties": {
+        "require_other_model": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, a session never reviews a change it built: it gives the line to send to another model, such as a new session on a different model or the user's runner. When false, it reviews the change on request and adds a one-line tip that a different model catches more."
+        }
+      }
+    },
+    "pull_requests": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Settings for pull requests Ace opens.",
+      "properties": {
+        "draft": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, ace-open-pr and ace-work-ticket open pull requests as drafts by default unless the message asks otherwise."
+        },
+        "max_added_lines": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1000,
+          "description": "The most lines one pull request may add. Binary files, lockfiles, snapshots, and files .gitattributes marks linguist-generated do not count. ace-to-ticket sizes tickets to fit, ace-implement stops to propose a cut when it nears the limit, and ace-open-pr pushes nothing past it unless the user says so. 0 turns the limit off."
+        }
+      }
+    },
+    "write_adrs": {
+      "type": "boolean",
+      "default": false,
+      "description": "Record architecture decisions in ace/adrs/. When true, ace-plan writes an ADR for each settled decision that is hard to reverse, surprising without its context, and the result of a real trade-off. ace-explain and ace-implement read ADRs whenever ace/adrs/ exists, whatever this says."
+    }
+  }
+}
