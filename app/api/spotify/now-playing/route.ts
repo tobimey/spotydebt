@@ -1,44 +1,30 @@
-import type { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
-
-import { getNowPlaying, SpotifyApiError } from "@/lib/spotify";
-import {
-  NO_STORE_HEADERS,
-  requireSpotifyAccessToken,
-  spotifyApiErrorResponse,
-  unexpectedSpotifyErrorResponse,
-} from "@/lib/spotify-route";
+import { getNowPlaying } from "@/lib/spotify";
+import { jsonNoStore, withSpotifyToken } from "@/lib/spotify-route";
+import { KNOWN_TRACK_ID_PARAM, trackIdSchema } from "@/lib/spotify-types";
 
 /**
- * Returns the authenticated user's currently playing Spotify track and favorite status.
- *
- * @param request - Incoming GET request.
- * @returns JSON playback state or an error response.
+ * Returns the user's currently playing Spotify track and its favorite status.
+ * With `?knownTrackId=<id>`, the favorites check is skipped when that track is still
+ * playing (`isFavorite: null`), so a regular poll costs one Spotify call instead of two.
  */
-const handleGet = async (request: NextRequest) => {
-  const authResult = await requireSpotifyAccessToken(
-    request,
-    "Sign in with Spotify to view what is playing."
-  );
+const handleGet = withSpotifyToken(
+  async (request, accessToken) => {
+    const knownTrackId = trackIdSchema.safeParse(
+      request.nextUrl.searchParams.get(KNOWN_TRACK_ID_PARAM)
+    );
 
-  if ("response" in authResult) {
-    return authResult.response;
+    return jsonNoStore(
+      await getNowPlaying(
+        accessToken,
+        knownTrackId.success ? knownTrackId.data : null
+      )
+    );
+  },
+  {
+    failureMessage: "Could not reach Spotify.",
+    rateLimitMessage: "Spotify rate limit reached. Waiting before refreshing.",
+    signedOutMessage: "Sign in with Spotify to view what is playing.",
   }
-
-  try {
-    const data = await getNowPlaying(authResult.accessToken);
-
-    return NextResponse.json(data, { headers: NO_STORE_HEADERS });
-  } catch (error) {
-    if (error instanceof SpotifyApiError) {
-      return spotifyApiErrorResponse(
-        error,
-        "Spotify rate limit reached. Waiting before refreshing."
-      );
-    }
-
-    return unexpectedSpotifyErrorResponse("Could not reach Spotify.");
-  }
-};
+);
 
 export { handleGet as GET };

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
 import { NowPlaying } from "@/components/now-playing";
+import { NowPlayingSkeleton } from "@/components/now-playing-views";
 import { getSessionUser } from "@/lib/session";
 
 const PlayerFallback = () => (
@@ -10,11 +11,7 @@ const PlayerFallback = () => (
       <div className="bg-muted h-4 w-24 animate-pulse" />
       <div className="bg-muted h-7 w-20 animate-pulse" />
     </div>
-    <div className="border-border bg-card flex flex-col gap-4 border p-6">
-      <div className="bg-muted aspect-square w-full animate-pulse" />
-      <div className="bg-muted h-5 w-2/3 animate-pulse" />
-      <div className="bg-muted h-4 w-1/2 animate-pulse" />
-    </div>
+    <NowPlayingSkeleton />
   </div>
 );
 

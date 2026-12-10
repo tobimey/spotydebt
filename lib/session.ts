@@ -16,6 +16,21 @@ export interface SessionUser {
 
 const SESSION_STALE_SECONDS = 60;
 
+const readSessionUser = async (requestHeaders: Headers) => {
+  const session = await auth.api.getSession({ headers: requestHeaders });
+
+  if (!session) {
+    return null;
+  }
+
+  return {
+    email: session.user.email,
+    id: session.user.id,
+    image: session.user.image ?? null,
+    name: session.user.name,
+  } satisfies SessionUser;
+};
+
 /**
  * Reads the current user from the encrypted Better Auth session cookie using a private cache.
  *
@@ -25,20 +40,7 @@ export const getSessionUser = async () => {
   "use cache: private";
   cacheLife({ stale: SESSION_STALE_SECONDS });
 
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session) {
-    return null;
-  }
-
-  return {
-    email: session.user.email,
-    id: session.user.id,
-    image: session.user.image ?? null,
-    name: session.user.name,
-  } satisfies SessionUser;
+  return await readSessionUser(await headers());
 };
 
 /**
@@ -47,19 +49,5 @@ export const getSessionUser = async () => {
  * @param requestHeaders - Incoming request headers containing the session cookie.
  * @returns The narrow user object, or null when signed out.
  */
-export const getLiveSessionUser = async (requestHeaders: Headers) => {
-  const session = await auth.api.getSession({
-    headers: requestHeaders,
-  });
-
-  if (!session) {
-    return null;
-  }
-
-  return {
-    email: session.user.email,
-    id: session.user.id,
-    image: session.user.image ?? null,
-    name: session.user.name,
-  } satisfies SessionUser;
-};
+export const getLiveSessionUser = async (requestHeaders: Headers) =>
+  await readSessionUser(requestHeaders);

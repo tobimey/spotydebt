@@ -2,13 +2,12 @@ import "server-only";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
+import { HTTP_STATUS, SESSION_EXPIRED_MESSAGE } from "@/lib/http";
 import { getLiveSessionUser } from "@/lib/session";
-import type { SpotifyApiError } from "@/lib/spotify";
-import { getSpotifyAccessToken } from "@/lib/spotify";
+import { getSpotifyAccessToken, SpotifyApiError } from "@/lib/spotify";
 
-const HTTP_UNAUTHORIZED = 401;
-const HTTP_TOO_MANY_REQUESTS = 429;
-const HTTP_BAD_GATEWAY = 502;
+const DEFAULT_RATE_LIMIT_MESSAGE =
+  "Spotify rate limit reached. Try again shortly.";
 
 /**
  * Cache-Control headers for dynamic Spotify API route responses.
@@ -16,53 +15,20 @@ const HTTP_BAD_GATEWAY = 502;
 export const NO_STORE_HEADERS = { "Cache-Control": "no-store" };
 
 /**
- * Verifies the live Better Auth session and resolves the Spotify access token.
+ * Builds an uncached JSON response.
  *
- * @param request - Incoming Next.js request.
- * @param signedOutMessage - Error message when no session is present.
- * @returns Either `{ accessToken }` or an unauthorized `{ response }`.
+ * @param body - JSON-serializable response body.
+ * @param status - HTTP status, 200 by default.
+ * @returns A JSON `NextResponse` with `Cache-Control: no-store`.
  */
-export const requireSpotifyAccessToken = async (
-  request: NextRequest,
-  signedOutMessage: string
-) => {
-  const user = await getLiveSessionUser(request.headers);
+export const jsonNoStore = <Body extends object>(body: Body, status?: number) =>
+  NextResponse.json(body, { headers: NO_STORE_HEADERS, status });
 
-  if (!user) {
-    return {
-      response: NextResponse.json(
-        { error: signedOutMessage },
-        { headers: NO_STORE_HEADERS, status: HTTP_UNAUTHORIZED }
-      ),
-    };
-  }
-
-  const accessToken = await getSpotifyAccessToken(request.headers);
-
-  if (accessToken === null) {
-    return {
-      response: NextResponse.json(
-        { error: "Your Spotify session expired. Please sign in again." },
-        { headers: NO_STORE_HEADERS, status: HTTP_UNAUTHORIZED }
-      ),
-    };
-  }
-
-  return { accessToken };
-};
-
-/**
- * Converts a typed `SpotifyApiError` into a Next.js JSON response with appropriate status and headers.
- *
- * @param error - The Spotify API error thrown by the Spotify client.
- * @param rateLimitMessage - Message shown to the client on 429 responses.
- * @returns A JSON `NextResponse`.
- */
-export const spotifyApiErrorResponse = (
+const spotifyApiErrorResponse = (
   error: SpotifyApiError,
   rateLimitMessage: string
 ) => {
-  if (error.status === HTTP_TOO_MANY_REQUESTS) {
+  if (error.status === HTTP_STATUS.TOO_MANY_REQUESTS) {
     const headers = new Headers(NO_STORE_HEADERS);
 
     if (error.retryAfterSeconds !== undefined) {
@@ -74,31 +40,97 @@ export const spotifyApiErrorResponse = (
         error: rateLimitMessage,
         retryAfterSeconds: error.retryAfterSeconds,
       },
-      { headers, status: HTTP_TOO_MANY_REQUESTS }
+      { headers, status: HTTP_STATUS.TOO_MANY_REQUESTS }
     );
   }
 
-  if (error.status === HTTP_UNAUTHORIZED) {
-    return NextResponse.json(
-      { error: "Your Spotify session expired. Please sign in again." },
-      { headers: NO_STORE_HEADERS, status: HTTP_UNAUTHORIZED }
+  if (error.status === HTTP_STATUS.UNAUTHORIZED) {
+    return jsonNoStore(
+      { error: SESSION_EXPIRED_MESSAGE },
+      HTTP_STATUS.UNAUTHORIZED
     );
   }
 
-  return NextResponse.json(
-    { error: error.message },
-    { headers: NO_STORE_HEADERS, status: HTTP_BAD_GATEWAY }
-  );
+  return jsonNoStore({ error: error.message }, HTTP_STATUS.BAD_GATEWAY);
 };
 
+const resolveAccessToken = async (
+  request: NextRequest,
+  signedOutMessage: string
+) => {
+  const user = await getLiveSessionUser(request.headers);
+
+  if (!user) {
+    return {
+      response: jsonNoStore(
+        { error: signedOutMessage },
+        HTTP_STATUS.UNAUTHORIZED
+      ),
+    };
+  }
+
+  const accessToken = await getSpotifyAccessToken(request.headers);
+
+  if (accessToken === null) {
+    return {
+      response: jsonNoStore(
+        { error: SESSION_EXPIRED_MESSAGE },
+        HTTP_STATUS.UNAUTHORIZED
+      ),
+    };
+  }
+
+  return { accessToken };
+};
+
+interface SpotifyRouteOptions {
+  /** Message returned when something other than Spotify fails. */
+  failureMessage: string;
+  /** Message returned on a Spotify 429. */
+  rateLimitMessage?: string;
+  /** Message returned when the visitor is not signed in. */
+  signedOutMessage: string;
+}
+
+type SpotifyRouteHandler = (
+  request: NextRequest,
+  accessToken: string
+) => Promise<Response>;
+
 /**
- * Builds a generic 502 response when an unexpected error prevents contacting Spotify.
+ * Wraps a Route Handler so it runs only with a valid Spotify access token, and turns
+ * thrown errors into JSON responses (401 for an expired session, 429 with `Retry-After`,
+ * 502 or 504 for other Spotify failures).
  *
- * @param message - Safe fallback error message.
- * @returns A 502 JSON `NextResponse`.
+ * @param handler - Route logic that receives the request and the Spotify access token.
+ * @param options - User-facing messages for the signed-out, rate-limited, and failure cases.
+ * @returns A Route Handler.
  */
-export const unexpectedSpotifyErrorResponse = (message: string) =>
-  NextResponse.json(
-    { error: message },
-    { headers: NO_STORE_HEADERS, status: HTTP_BAD_GATEWAY }
-  );
+export const withSpotifyToken =
+  (handler: SpotifyRouteHandler, options: SpotifyRouteOptions) =>
+  async (request: NextRequest) => {
+    const authResult = await resolveAccessToken(
+      request,
+      options.signedOutMessage
+    );
+
+    if ("response" in authResult) {
+      return authResult.response;
+    }
+
+    try {
+      return await handler(request, authResult.accessToken);
+    } catch (error) {
+      if (error instanceof SpotifyApiError) {
+        return spotifyApiErrorResponse(
+          error,
+          options.rateLimitMessage ?? DEFAULT_RATE_LIMIT_MESSAGE
+        );
+      }
+
+      return jsonNoStore(
+        { error: options.failureMessage },
+        HTTP_STATUS.BAD_GATEWAY
+      );
+    }
+  };

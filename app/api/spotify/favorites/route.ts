@@ -1,20 +1,17 @@
 import type { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
 
+import { HTTP_STATUS } from "@/lib/http";
 import {
   addTrackToFavorites,
   removeTrackFromFavoritesAndSkip,
-  SpotifyApiError,
 } from "@/lib/spotify";
-import {
-  NO_STORE_HEADERS,
-  requireSpotifyAccessToken,
-  spotifyApiErrorResponse,
-  unexpectedSpotifyErrorResponse,
-} from "@/lib/spotify-route";
+import { jsonNoStore, withSpotifyToken } from "@/lib/spotify-route";
 import { favoriteMutationRequestSchema } from "@/lib/spotify-types";
 
-const HTTP_BAD_REQUEST = 400;
+const ROUTE_OPTIONS = {
+  failureMessage: "Could not update Spotify favorites.",
+  signedOutMessage: "Sign in with Spotify to update favorites.",
+};
 
 const parseTrackId = async (request: NextRequest) => {
   try {
@@ -28,96 +25,40 @@ const parseTrackId = async (request: NextRequest) => {
   }
 };
 
-/**
- * Adds the given Spotify track to the user's favorites.
- *
- * @param request - Incoming PUT request with `{ trackId }`.
- * @returns JSON confirmation or an error response.
- */
-const handlePut = async (request: NextRequest) => {
-  const authResult = await requireSpotifyAccessToken(
-    request,
-    "Sign in with Spotify to update favorites."
+const invalidTrackIdResponse = () =>
+  jsonNoStore(
+    { error: "A valid Spotify track ID is required." },
+    HTTP_STATUS.BAD_REQUEST
   );
 
-  if ("response" in authResult) {
-    return authResult.response;
-  }
-
+/**
+ * Adds the track in the `{ trackId }` body to the user's favorites.
+ */
+const handlePut = withSpotifyToken(async (request, accessToken) => {
   const trackId = await parseTrackId(request);
 
   if (trackId === null) {
-    return NextResponse.json(
-      { error: "A valid Spotify track ID is required." },
-      { headers: NO_STORE_HEADERS, status: HTTP_BAD_REQUEST }
-    );
+    return invalidTrackIdResponse();
   }
 
-  try {
-    await addTrackToFavorites(authResult.accessToken, trackId);
+  await addTrackToFavorites(accessToken, trackId);
 
-    return NextResponse.json(
-      { isFavorite: true },
-      { headers: NO_STORE_HEADERS }
-    );
-  } catch (error) {
-    if (error instanceof SpotifyApiError) {
-      return spotifyApiErrorResponse(
-        error,
-        "Spotify rate limit reached. Try again shortly."
-      );
-    }
-
-    return unexpectedSpotifyErrorResponse(
-      "Could not update Spotify favorites."
-    );
-  }
-};
+  return jsonNoStore({ isFavorite: true });
+}, ROUTE_OPTIONS);
 
 /**
- * Removes the given Spotify track from the user's favorites and skips to the next song.
- *
- * @param request - Incoming DELETE request with `{ trackId }`.
- * @returns JSON result including any skip warning, or an error response.
+ * Removes the track in the `{ trackId }` body from the user's favorites and skips to the next song.
  */
-const handleDelete = async (request: NextRequest) => {
-  const authResult = await requireSpotifyAccessToken(
-    request,
-    "Sign in with Spotify to update favorites."
-  );
-
-  if ("response" in authResult) {
-    return authResult.response;
-  }
-
+const handleDelete = withSpotifyToken(async (request, accessToken) => {
   const trackId = await parseTrackId(request);
 
   if (trackId === null) {
-    return NextResponse.json(
-      { error: "A valid Spotify track ID is required." },
-      { headers: NO_STORE_HEADERS, status: HTTP_BAD_REQUEST }
-    );
+    return invalidTrackIdResponse();
   }
 
-  try {
-    const result = await removeTrackFromFavoritesAndSkip(
-      authResult.accessToken,
-      trackId
-    );
-
-    return NextResponse.json(result, { headers: NO_STORE_HEADERS });
-  } catch (error) {
-    if (error instanceof SpotifyApiError) {
-      return spotifyApiErrorResponse(
-        error,
-        "Spotify rate limit reached. Try again shortly."
-      );
-    }
-
-    return unexpectedSpotifyErrorResponse(
-      "Could not update Spotify favorites."
-    );
-  }
-};
+  return jsonNoStore(
+    await removeTrackFromFavoritesAndSkip(accessToken, trackId)
+  );
+}, ROUTE_OPTIONS);
 
 export { handleDelete as DELETE, handlePut as PUT };

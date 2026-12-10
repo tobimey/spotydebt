@@ -7,9 +7,13 @@ import { useState } from "react";
 import {
   EmptyStateCard,
   NowPlayingSkeleton,
+  SHORTCUT_KEYS,
   TrackCard,
 } from "@/components/now-playing-views";
 import { Button } from "@/components/ui/button";
+import type { KeyboardShortcutMap } from "@/components/use-keyboard-shortcuts";
+import { useKeyboardShortcuts } from "@/components/use-keyboard-shortcuts";
+import type { NowPlayingViewState } from "@/components/use-now-playing";
 import { useNowPlaying } from "@/components/use-now-playing";
 import { authClient } from "@/lib/auth-client";
 
@@ -34,6 +38,56 @@ const getNonTrackCopy = (kind: string) => {
   };
 };
 
+interface ShortcutActions {
+  playFavorites: () => void;
+  skip: () => void;
+  toggleFavorite: () => void;
+}
+
+const getShortcuts = (
+  view: NowPlayingViewState,
+  isMutating: boolean,
+  actions: ShortcutActions
+) => {
+  if (view.kind !== "ready" || isMutating) {
+    return {} satisfies KeyboardShortcutMap;
+  }
+
+  const { data } = view;
+
+  if (data.status === "idle") {
+    return {
+      [SHORTCUT_KEYS.playFavorites]: actions.playFavorites,
+    } satisfies KeyboardShortcutMap;
+  }
+
+  if (data.status !== "track") {
+    return {} satisfies KeyboardShortcutMap;
+  }
+
+  if (data.track.isFavorite) {
+    return {
+      [SHORTCUT_KEYS.keep]: actions.skip,
+      [SHORTCUT_KEYS.remove]: actions.toggleFavorite,
+    } satisfies KeyboardShortcutMap;
+  }
+
+  return {
+    [SHORTCUT_KEYS.add]: actions.toggleFavorite,
+    [SHORTCUT_KEYS.skip]: actions.skip,
+  } satisfies KeyboardShortcutMap;
+};
+
+const trySignOut = async () => {
+  try {
+    const result = await authClient.signOut();
+
+    return result.error === null;
+  } catch {
+    return false;
+  }
+};
+
 interface NowPlayingProps {
   userName: string;
 }
@@ -47,25 +101,46 @@ interface NowPlayingProps {
 export const NowPlaying = ({ userName }: NowPlayingProps) => {
   const router = useRouter();
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const {
     clearScheduledRefresh,
     isMutating,
     note,
+    playFavorites,
     refresh,
     skipToNext,
     toggleFavorite,
     view,
   } = useNowPlaying();
 
+  useKeyboardShortcuts(
+    getShortcuts(view, isMutating, {
+      playFavorites: () => {
+        void playFavorites();
+      },
+      skip: () => {
+        void skipToNext();
+      },
+      toggleFavorite: () => {
+        if (view.kind === "ready" && view.data.status === "track") {
+          void toggleFavorite(view.data.track);
+        }
+      },
+    })
+  );
+
   const handleSignOut = async () => {
     setIsSigningOut(true);
+    setSignOutError(null);
     clearScheduledRefresh();
 
-    try {
-      await authClient.signOut();
-    } catch {
+    if (!(await trySignOut())) {
       setIsSigningOut(false);
+      setSignOutError("Could not sign out. Please try again.");
+      void refresh();
+
+      return;
     }
 
     router.push("/sign-in");
@@ -120,9 +195,14 @@ export const NowPlaying = ({ userName }: NowPlayingProps) => {
     if (data.status === "idle") {
       return (
         <EmptyStateCard
-          description="Start playing a song on any Spotify device. Spotify also reports nothing playing during a private session or when no device is active."
+          description="Shuffle your favorites to start cleaning up, or play anything on Spotify. Spotify also reports nothing playing during a private session."
           heading="Nothing playing"
           icon="idle"
+          isMutating={isMutating}
+          note={note}
+          onPlayFavorites={() => {
+            void playFavorites();
+          }}
           onRefresh={() => {
             void refresh();
           }}
@@ -179,6 +259,11 @@ export const NowPlaying = ({ userName }: NowPlayingProps) => {
           {isSigningOut ? "Signing out..." : "Sign out"}
         </Button>
       </div>
+      {signOutError === null ? null : (
+        <p className="text-destructive text-xs" role="alert">
+          {signOutError}
+        </p>
+      )}
       {renderContent()}
     </div>
   );

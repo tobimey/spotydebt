@@ -2,6 +2,12 @@
 
 Spotyfav is a small Spotify companion app for cleaning up your favorites. Sign in with Spotify, see the song currently playing on your account, and add it to or remove it from your favorites (removing also skips to the next song).
 
+## How to use
+
+1. **Connect your Spotify.** Sign in with your Spotify account.
+2. **Open it while you're listening.** Spotyfav shows the song currently playing.
+3. **Throw something out or get something in.** Remove the song from your favorites (and skip to the next one), or add it.
+
 ## Setup
 
 Each deployment uses your own Spotify developer app credentials in `.env.local`.

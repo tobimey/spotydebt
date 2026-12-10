@@ -1,10 +1,12 @@
 "use client";
 
 import {
+  Check,
   Disc3,
   Heart,
   HeartOff,
   Music2,
+  Play,
   Radio,
   RefreshCw,
   SkipForward,
@@ -16,6 +18,47 @@ import type { NowPlayingTrack } from "@/lib/spotify-types";
 
 const ALBUM_ART_SIZE = 288;
 
+/**
+ * Keyboard keys for the now-playing actions.
+ */
+export const SHORTCUT_KEYS = {
+  add: "a",
+  keep: "k",
+  playFavorites: "p",
+  remove: "r",
+  skip: "s",
+} as const;
+
+interface ShortcutHintProps {
+  shortcut: string;
+}
+
+/**
+ * Shows the keyboard key for a button, only on devices with a precise pointer.
+ *
+ * @param props - The key to show.
+ * @returns The key hint element.
+ */
+const ShortcutHint = ({ shortcut }: ShortcutHintProps) => (
+  <kbd
+    aria-hidden="true"
+    className="ml-1 hidden border border-current/30 px-1 font-mono text-[0.625rem] leading-4 opacity-70 pointer-fine:inline"
+  >
+    {shortcut.toUpperCase()}
+  </kbd>
+);
+
+interface NoteProps {
+  note: string | null;
+}
+
+const Note = ({ note }: NoteProps) =>
+  note === null ? null : (
+    <output className="text-muted-foreground text-xs leading-relaxed">
+      {note}
+    </output>
+  );
+
 interface TrackCardProps {
   isMutating: boolean;
   note: string | null;
@@ -25,7 +68,8 @@ interface TrackCardProps {
 }
 
 /**
- * Displays the currently playing track with album art and the favorites toggle button.
+ * Displays the currently playing track with album art and its two actions:
+ * Remove or Keep for a favorite, Add or Skip for any other song.
  *
  * @param props - Track data, mutation state, note, toggle and skip callbacks.
  * @returns The track card element.
@@ -39,10 +83,6 @@ export const TrackCard = ({
 }: TrackCardProps) => {
   const artistText =
     track.artists.length > 0 ? track.artists.join(", ") : "Unknown artist";
-
-  const buttonLabel = track.isFavorite
-    ? "Remove from favorites"
-    : "Add to favorites";
 
   return (
     <div className="border-border bg-card flex flex-col gap-6 border p-6">
@@ -80,37 +120,65 @@ export const TrackCard = ({
       </div>
 
       <div className="flex flex-col gap-2">
-        <Button
-          className="w-full"
-          disabled={isMutating}
-          onClick={() => {
-            onToggleFavorite(track);
-          }}
-          type="button"
-          variant={track.isFavorite ? "destructive" : "default"}
-        >
-          {track.isFavorite ? (
-            <HeartOff aria-hidden="true" data-icon="inline-start" />
-          ) : (
-            <Heart aria-hidden="true" data-icon="inline-start" />
-          )}
-          {buttonLabel}
-        </Button>
-        <Button
-          className="w-full"
-          disabled={isMutating}
-          onClick={onSkip}
-          type="button"
-          variant="outline"
-        >
-          <SkipForward aria-hidden="true" data-icon="inline-start" />
-          Next song
-        </Button>
-        {note === null ? null : (
-          <output className="text-muted-foreground text-xs leading-relaxed">
-            {note}
-          </output>
+        {track.isFavorite ? (
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              aria-keyshortcuts={SHORTCUT_KEYS.remove.toUpperCase()}
+              disabled={isMutating}
+              onClick={() => {
+                onToggleFavorite(track);
+              }}
+              type="button"
+              variant="destructive"
+            >
+              <HeartOff aria-hidden="true" data-icon="inline-start" />
+              Remove
+              <ShortcutHint shortcut={SHORTCUT_KEYS.remove} />
+            </Button>
+            <Button
+              aria-keyshortcuts={SHORTCUT_KEYS.keep.toUpperCase()}
+              disabled={isMutating}
+              onClick={onSkip}
+              type="button"
+            >
+              <Check aria-hidden="true" data-icon="inline-start" />
+              Keep
+              <ShortcutHint shortcut={SHORTCUT_KEYS.keep} />
+            </Button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              aria-keyshortcuts={SHORTCUT_KEYS.add.toUpperCase()}
+              disabled={isMutating}
+              onClick={() => {
+                onToggleFavorite(track);
+              }}
+              type="button"
+            >
+              <Heart aria-hidden="true" data-icon="inline-start" />
+              Add
+              <ShortcutHint shortcut={SHORTCUT_KEYS.add} />
+            </Button>
+            <Button
+              aria-keyshortcuts={SHORTCUT_KEYS.skip.toUpperCase()}
+              disabled={isMutating}
+              onClick={onSkip}
+              type="button"
+              variant="outline"
+            >
+              <SkipForward aria-hidden="true" data-icon="inline-start" />
+              Skip
+              <ShortcutHint shortcut={SHORTCUT_KEYS.skip} />
+            </Button>
+          </div>
         )}
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          {track.isFavorite
+            ? "Remove takes it out of your favorites and plays the next song. Keep leaves it and plays the next song."
+            : "Add saves it to your favorites. Skip plays the next song."}
+        </p>
+        <Note note={note} />
       </div>
     </div>
   );
@@ -120,19 +188,26 @@ interface EmptyStateCardProps {
   description: string;
   heading: string;
   icon: "idle" | "non-track";
+  isMutating?: boolean;
+  note?: string | null;
+  onPlayFavorites?: () => void;
   onRefresh: () => void;
 }
 
 /**
  * Displays an empty state when nothing is playing or a non-track item is active.
+ * Offers to start playing the user's favorites when `onPlayFavorites` is given.
  *
- * @param props - Heading, description, icon kind, and manual refresh callback.
+ * @param props - Heading, description, icon kind, note, and action callbacks.
  * @returns The empty state card element.
  */
 export const EmptyStateCard = ({
   description,
   heading,
   icon,
+  isMutating = false,
+  note = null,
+  onPlayFavorites,
   onRefresh,
 }: EmptyStateCardProps) => (
   <div className="border-border bg-card flex flex-col items-start gap-4 border p-6">
@@ -151,10 +226,26 @@ export const EmptyStateCard = ({
         {description}
       </p>
     </div>
-    <Button onClick={onRefresh} size="sm" type="button" variant="outline">
-      <RefreshCw aria-hidden="true" data-icon="inline-start" />
-      Refresh
-    </Button>
+    <div className="flex flex-wrap gap-2">
+      {onPlayFavorites === undefined ? null : (
+        <Button
+          aria-keyshortcuts={SHORTCUT_KEYS.playFavorites.toUpperCase()}
+          disabled={isMutating}
+          onClick={onPlayFavorites}
+          size="sm"
+          type="button"
+        >
+          <Play aria-hidden="true" data-icon="inline-start" />
+          {isMutating ? "Starting..." : "Shuffle favorites"}
+          <ShortcutHint shortcut={SHORTCUT_KEYS.playFavorites} />
+        </Button>
+      )}
+      <Button onClick={onRefresh} size="sm" type="button" variant="outline">
+        <RefreshCw aria-hidden="true" data-icon="inline-start" />
+        Refresh
+      </Button>
+    </div>
+    <Note note={note} />
   </div>
 );
 

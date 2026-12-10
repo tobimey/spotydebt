@@ -2,21 +2,16 @@ import "server-only";
 import { z } from "zod";
 
 import { auth } from "@/lib/auth";
+import { HTTP_STATUS, parseRetryAfterSeconds } from "@/lib/http";
 import type {
   FavoriteMutationResponse,
   NowPlayingResponse,
   SkipResponse,
+  StartPlaybackResponse,
 } from "@/lib/spotify-types";
 
 const SPOTIFY_API_BASE = "https://api.spotify.com/v1";
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
-
-const HTTP_NO_CONTENT = 204;
-const HTTP_UNAUTHORIZED = 401;
-const HTTP_FORBIDDEN = 403;
-const HTTP_NOT_FOUND = 404;
-const HTTP_TOO_MANY_REQUESTS = 429;
-const HTTP_BAD_GATEWAY = 502;
+const SPOTIFY_TIMEOUT_MS = 8000;
 
 const spotifyImageSchema = z.object({
   url: z.string().optional(),
@@ -71,25 +66,9 @@ export class SpotifyApiError extends Error {
   }
 }
 
-const parseRetryAfterSeconds = (response: Response) => {
-  const header = response.headers.get("retry-after");
-
-  if (header === null || header === "") {
-    return DEFAULT_RETRY_AFTER_SECONDS;
-  }
-
-  const parsedSeconds = Math.trunc(Number(header));
-
-  if (Number.isFinite(parsedSeconds) && parsedSeconds > 0) {
-    return parsedSeconds;
-  }
-
-  return DEFAULT_RETRY_AFTER_SECONDS;
-};
-
 const createSpotifyError = (response: Response, fallbackMessage: string) => {
   const retryAfterSeconds =
-    response.status === HTTP_TOO_MANY_REQUESTS
+    response.status === HTTP_STATUS.TOO_MANY_REQUESTS
       ? parseRetryAfterSeconds(response)
       : undefined;
 
@@ -108,11 +87,23 @@ const spotifyFetch = async (
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${accessToken}`);
 
-  return await fetch(`${SPOTIFY_API_BASE}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers,
-  });
+  try {
+    return await fetch(`${SPOTIFY_API_BASE}${path}`, {
+      ...init,
+      cache: "no-store",
+      headers,
+      signal: AbortSignal.timeout(SPOTIFY_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new SpotifyApiError(
+        "Spotify did not respond in time.",
+        HTTP_STATUS.GATEWAY_TIMEOUT
+      );
+    }
+
+    throw error;
+  }
 };
 
 const buildTrackUriQuery = (trackId: string) => {
@@ -173,7 +164,7 @@ const isTrackFavorite = async (accessToken: string, trackId: string) => {
   if (!parsed.success) {
     throw new SpotifyApiError(
       "Unexpected response from Spotify favorites check.",
-      HTTP_BAD_GATEWAY
+      HTTP_STATUS.BAD_GATEWAY
     );
   }
 
@@ -182,17 +173,22 @@ const isTrackFavorite = async (accessToken: string, trackId: string) => {
 
 /**
  * Fetches the user's currently playing item from Spotify and checks if it is in favorites.
+ * The favorites check is skipped (`isFavorite: null`) when the item is `knownTrackId`.
  *
  * @param accessToken - Valid Spotify OAuth access token.
+ * @param knownTrackId - Track whose favorite status the caller already knows, if any.
  * @returns Idle, non-track, or track playback state.
  */
-export const getNowPlaying = async (accessToken: string) => {
+export const getNowPlaying = async (
+  accessToken: string,
+  knownTrackId: string | null
+) => {
   const response = await spotifyFetch(
     "/me/player/currently-playing",
     accessToken
   );
 
-  if (response.status === HTTP_NO_CONTENT) {
+  if (response.status === HTTP_STATUS.NO_CONTENT) {
     return { status: "idle" } satisfies NowPlayingResponse;
   }
 
@@ -208,7 +204,7 @@ export const getNowPlaying = async (accessToken: string) => {
   if (!parsed.success) {
     throw new SpotifyApiError(
       "Unexpected response from Spotify playback.",
-      HTTP_BAD_GATEWAY
+      HTTP_STATUS.BAD_GATEWAY
     );
   }
 
@@ -230,7 +226,10 @@ export const getNowPlaying = async (accessToken: string) => {
     } satisfies NowPlayingResponse;
   }
 
-  const favorite = await isTrackFavorite(accessToken, item.id);
+  const favorite =
+    item.id === knownTrackId
+      ? null
+      : await isTrackFavorite(accessToken, item.id);
 
   const artists = (item.artists ?? [])
     .map((artist) => artist.name)
@@ -277,11 +276,11 @@ export const addTrackToFavorites = async (
 };
 
 const getSkipFailureReason = (status: number) => {
-  if (status === HTTP_FORBIDDEN) {
+  if (status === HTTP_STATUS.FORBIDDEN) {
     return "skipping to the next song requires Spotify Premium.";
   }
 
-  if (status === HTTP_NOT_FOUND) {
+  if (status === HTTP_STATUS.NOT_FOUND) {
     return "no active Spotify device was found to skip.";
   }
 
@@ -302,8 +301,8 @@ export const skipToNextTrack = async (accessToken: string) => {
   const response = await requestSkipToNext(accessToken);
 
   if (
-    response.status === HTTP_TOO_MANY_REQUESTS ||
-    response.status === HTTP_UNAUTHORIZED
+    response.status === HTTP_STATUS.TOO_MANY_REQUESTS ||
+    response.status === HTTP_STATUS.UNAUTHORIZED
   ) {
     throw createSpotifyError(response, "Could not skip to the next song.");
   }
@@ -361,4 +360,140 @@ export const removeTrackFromFavoritesAndSkip = async (
     isFavorite: false,
     skipped: true,
   } satisfies FavoriteMutationResponse;
+};
+
+const spotifyDeviceSchema = z.object({
+  id: z.string().nullable().optional(),
+  is_active: z.boolean().optional(),
+  is_restricted: z.boolean().optional(),
+});
+
+const spotifyDevicesSchema = z.object({
+  devices: z.array(spotifyDeviceSchema),
+});
+
+const spotifyUserSchema = z.object({
+  id: z.string().min(1),
+});
+
+const NO_DEVICE_WARNING =
+  "No Spotify device found. Open Spotify on your phone or computer, then try again.";
+
+const pickPlaybackDeviceId = async (accessToken: string) => {
+  const response = await spotifyFetch("/me/player/devices", accessToken);
+
+  if (!response.ok) {
+    throw createSpotifyError(response, "Could not load your Spotify devices.");
+  }
+
+  const parsed = spotifyDevicesSchema.safeParse(await response.json());
+
+  if (!parsed.success) {
+    throw new SpotifyApiError(
+      "Unexpected response from Spotify devices.",
+      HTTP_STATUS.BAD_GATEWAY
+    );
+  }
+
+  const usable = parsed.data.devices.filter(
+    (device) =>
+      device.is_restricted !== true &&
+      device.id !== null &&
+      device.id !== undefined &&
+      device.id !== ""
+  );
+
+  const device = usable.find((item) => item.is_active === true) ?? usable[0];
+
+  return device?.id ?? null;
+};
+
+const getSpotifyUserId = async (accessToken: string) => {
+  const response = await spotifyFetch("/me", accessToken);
+
+  if (!response.ok) {
+    throw createSpotifyError(response, "Could not load your Spotify profile.");
+  }
+
+  const parsed = spotifyUserSchema.safeParse(await response.json());
+
+  if (!parsed.success) {
+    throw new SpotifyApiError(
+      "Unexpected response from Spotify profile.",
+      HTTP_STATUS.BAD_GATEWAY
+    );
+  }
+
+  return parsed.data.id;
+};
+
+const getPlaybackFailureReason = (status: number) => {
+  if (status === HTTP_STATUS.FORBIDDEN) {
+    return "Starting playback requires Spotify Premium.";
+  }
+
+  if (status === HTTP_STATUS.NOT_FOUND) {
+    return NO_DEVICE_WARNING;
+  }
+
+  return "Could not start playing your favorites.";
+};
+
+/**
+ * Starts shuffled playback of the user's favorites on their active (or first available) device.
+ * Rate limits and expired sessions throw; other failures return a warning.
+ *
+ * @param accessToken - Valid Spotify OAuth access token.
+ * @returns Whether playback started, with a warning when it did not.
+ */
+export const startFavoritesPlayback = async (accessToken: string) => {
+  const deviceId = await pickPlaybackDeviceId(accessToken);
+
+  if (deviceId === null) {
+    return {
+      started: false,
+      warning: NO_DEVICE_WARNING,
+    } satisfies StartPlaybackResponse;
+  }
+
+  const userId = await getSpotifyUserId(accessToken);
+  const deviceQuery = `device_id=${encodeURIComponent(deviceId)}`;
+
+  const playResponse = await spotifyFetch(
+    `/me/player/play?${deviceQuery}`,
+    accessToken,
+    {
+      body: JSON.stringify({
+        context_uri: `spotify:user:${userId}:collection`,
+      }),
+      headers: { "Content-Type": "application/json" },
+      method: "PUT",
+    }
+  );
+
+  if (
+    playResponse.status === HTTP_STATUS.TOO_MANY_REQUESTS ||
+    playResponse.status === HTTP_STATUS.UNAUTHORIZED
+  ) {
+    throw createSpotifyError(
+      playResponse,
+      "Could not start playing your favorites."
+    );
+  }
+
+  if (!playResponse.ok) {
+    return {
+      started: false,
+      warning: getPlaybackFailureReason(playResponse.status),
+    } satisfies StartPlaybackResponse;
+  }
+
+  // Shuffle is best effort: playback already started, so a failure here is not worth surfacing.
+  await spotifyFetch(
+    `/me/player/shuffle?state=true&${deviceQuery}`,
+    accessToken,
+    { method: "PUT" }
+  );
+
+  return { started: true } satisfies StartPlaybackResponse;
 };

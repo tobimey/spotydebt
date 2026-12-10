@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist_Mono, Geist_Pixel } from "next/font/google";
 
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { APP_BACKGROUND_COLOR } from "@/lib/app-icon";
 import { cn } from "@/lib/utils";
 
 import "./globals.css";
@@ -20,8 +21,16 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  appleWebApp: { statusBarStyle: "black-translucent", title: "Spotyfav" },
   description: "Clean up your Spotify favorites while you listen.",
   title: "Spotyfav",
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { color: "#ffffff", media: "(prefers-color-scheme: light)" },
+    { color: APP_BACKGROUND_COLOR, media: "(prefers-color-scheme: dark)" },
+  ],
 };
 
 /**

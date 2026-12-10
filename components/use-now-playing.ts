@@ -1,37 +1,87 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { z } from "zod";
 
-import type { NowPlayingResponse, NowPlayingTrack } from "@/lib/spotify-types";
+import {
+  HTTP_STATUS,
+  parseRetryAfterSeconds,
+  SESSION_EXPIRED_MESSAGE,
+} from "@/lib/http";
+import type {
+  NowPlayingResponse,
+  NowPlayingState,
+  NowPlayingTrack,
+} from "@/lib/spotify-types";
 import {
   favoriteMutationResponseSchema,
+  KNOWN_TRACK_ID_PARAM,
   nowPlayingResponseSchema,
   skipResponseSchema,
+  startPlaybackResponseSchema,
 } from "@/lib/spotify-types";
 
-const POLL_INTERVAL_MS = 5000;
+const NOW_PLAYING_URL = "/api/spotify/now-playing";
+const POLL_INTERVAL_MS = 3000;
 const ERROR_RETRY_MS = 30_000;
 const TRACK_END_BUFFER_MS = 1000;
 const MIN_REFRESH_DELAY_MS = 1000;
 const POST_SKIP_SETTLE_MS = 500;
+const POST_PLAY_SETTLE_MS = 1500;
 const MS_PER_SECOND = 1000;
-const DEFAULT_RETRY_AFTER_SECONDS = 5;
-const HTTP_UNAUTHORIZED = 401;
-const HTTP_TOO_MANY_REQUESTS = 429;
-
-const SESSION_EXPIRED_MESSAGE =
-  "Your Spotify session expired. Please sign in again.";
+const KNOWN_FAVORITE_TRUST_MS = 30_000;
 
 /**
  * UI state for the now-playing view.
  */
 export type NowPlayingViewState =
   | { kind: "loading" }
-  | { kind: "ready"; data: NowPlayingResponse }
+  | { kind: "ready"; data: NowPlayingState }
   | { kind: "unauthorized"; message: string }
   | { kind: "error"; message: string };
 
-const computeNextRefreshMs = (data: NowPlayingResponse) => {
+interface Note {
+  clearsOn: "next-poll" | "track-change";
+  message: string;
+}
+
+const MUTATION_RATE_LIMIT_NOTE: Note = {
+  clearsOn: "next-poll",
+  message: "Spotify rate limit reached. Try again shortly.",
+};
+
+const POLL_RATE_LIMIT_NOTE: Note = {
+  clearsOn: "next-poll",
+  message: "Spotify rate limit reached. Waiting before refreshing.",
+};
+
+const warningNote = (message: string) =>
+  ({ clearsOn: "track-change", message }) satisfies Note;
+
+interface KnownFavorite {
+  checkedAt: number;
+  isFavorite: boolean;
+  trackId: string;
+}
+
+type MutationResult<T> =
+  | { status: "ok"; data: T }
+  | { status: "unauthorized" }
+  | { status: "rate-limited"; retryMs: number }
+  | { status: "failed" };
+
+const FAILED_RESULT = { status: "failed" } as const;
+
+interface MutationConfig<T> {
+  applyOptimisticUpdate?: () => void;
+  failureMessage: string;
+  handleSuccessAndGetRefreshDelayMs: (data: T) => number;
+  request: () => Promise<Response>;
+  revertOptimisticUpdate?: () => void;
+  schema: z.ZodType<T>;
+}
+
+const computeNextRefreshMs = (data: NowPlayingState) => {
   if (data.status !== "track" || !data.track.isPlaying) {
     return POLL_INTERVAL_MS;
   }
@@ -48,35 +98,99 @@ const computeNextRefreshMs = (data: NowPlayingResponse) => {
   );
 };
 
-const parseRetryAfterMs = (response: Response) => {
-  const header = response.headers.get("retry-after");
+const toKnownFavorite = (trackId: string, isFavorite: boolean) =>
+  ({ checkedAt: Date.now(), isFavorite, trackId }) satisfies KnownFavorite;
 
-  if (header === null || header === "") {
-    return DEFAULT_RETRY_AFTER_SECONDS * MS_PER_SECOND;
+const parseRetryAfterMs = (response: Response) =>
+  parseRetryAfterSeconds(response) * MS_PER_SECOND;
+
+const getTrackId = (view: NowPlayingViewState) =>
+  view.kind === "ready" && view.data.status === "track"
+    ? view.data.track.id
+    : null;
+
+const buildNowPlayingUrl = (known: KnownFavorite | null) => {
+  if (
+    known === null ||
+    Date.now() - known.checkedAt >= KNOWN_FAVORITE_TRUST_MS
+  ) {
+    return NOW_PLAYING_URL;
   }
 
-  const seconds = Math.trunc(Number(header));
+  const query = new URLSearchParams({ [KNOWN_TRACK_ID_PARAM]: known.trackId });
 
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return seconds * MS_PER_SECOND;
+  return `${NOW_PLAYING_URL}?${query.toString()}`;
+};
+
+const fillInSkippedFavoriteStatus = (
+  data: NowPlayingResponse,
+  known: KnownFavorite | null
+) => {
+  if (data.status !== "track") {
+    return data satisfies NowPlayingState;
   }
 
-  return DEFAULT_RETRY_AFTER_SECONDS * MS_PER_SECOND;
+  const isFavorite =
+    data.track.isFavorite ??
+    (known?.trackId === data.track.id ? known.isFavorite : null);
+
+  if (isFavorite === null) {
+    return null;
+  }
+
+  return {
+    status: "track",
+    track: { ...data.track, isFavorite },
+  } satisfies NowPlayingState;
+};
+
+const sendMutation = async <T>(
+  request: () => Promise<Response>,
+  schema: z.ZodType<T>
+) => {
+  try {
+    const response = await request();
+
+    if (response.status === HTTP_STATUS.UNAUTHORIZED) {
+      return { status: "unauthorized" } satisfies MutationResult<T>;
+    }
+
+    if (response.status === HTTP_STATUS.TOO_MANY_REQUESTS) {
+      return {
+        retryMs: parseRetryAfterMs(response),
+        status: "rate-limited",
+      } satisfies MutationResult<T>;
+    }
+
+    const parsed = response.ok ? schema.safeParse(await response.json()) : null;
+
+    if (parsed?.success !== true) {
+      return FAILED_RESULT satisfies MutationResult<T>;
+    }
+
+    return { data: parsed.data, status: "ok" } satisfies MutationResult<T>;
+  } catch {
+    return FAILED_RESULT satisfies MutationResult<T>;
+  }
 };
 
 /**
- * Polls Spotify playback state every few seconds and handles favorite toggles and skips.
+ * Polls Spotify playback state every few seconds and handles favorite toggles, skips,
+ * and starting playback of the user's favorites.
  *
  * @returns View state, mutation state, status note, and control handlers.
  */
 export const useNowPlaying = () => {
   const [view, setView] = useState<NowPlayingViewState>({ kind: "loading" });
   const [isMutating, setIsMutating] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryAfterUntilRef = useRef<number>(0);
   const requestSeqRef = useRef<number>(0);
+  const isMutatingRef = useRef(false);
+  const knownFavoriteRef = useRef<KnownFavorite | null>(null);
+  const shownTrackIdRef = useRef<string | null>(null);
 
   const refreshRef = useRef<() => Promise<void>>(async () => {
     await Promise.resolve();
@@ -104,8 +218,21 @@ export const useNowPlaying = () => {
     [clearScheduledRefresh]
   );
 
+  const showPolledView = useCallback((next: NowPlayingViewState) => {
+    const trackId = getTrackId(next);
+    const trackChanged = trackId !== shownTrackIdRef.current;
+    shownTrackIdRef.current = trackId;
+
+    setView(next);
+    setNote((current) =>
+      trackChanged || current?.clearsOn === "next-poll" ? null : current
+    );
+  }, []);
+
   const fetchNowPlaying = useCallback(async () => {
-    if (document.visibilityState !== "visible") {
+    const isPausedForMutation = isMutatingRef.current;
+
+    if (document.visibilityState !== "visible" || isPausedForMutation) {
       return;
     }
 
@@ -120,9 +247,10 @@ export const useNowPlaying = () => {
     clearScheduledRefresh();
     const requestId = requestSeqRef.current + 1;
     requestSeqRef.current = requestId;
+    const known = knownFavoriteRef.current;
 
     try {
-      const response = await fetch("/api/spotify/now-playing", {
+      const response = await fetch(buildNowPlayingUrl(known), {
         cache: "no-store",
       });
 
@@ -130,19 +258,16 @@ export const useNowPlaying = () => {
         return;
       }
 
-      if (response.status === HTTP_UNAUTHORIZED) {
-        setView({
-          kind: "unauthorized",
-          message: SESSION_EXPIRED_MESSAGE,
-        });
+      if (response.status === HTTP_STATUS.UNAUTHORIZED) {
+        setView({ kind: "unauthorized", message: SESSION_EXPIRED_MESSAGE });
 
         return;
       }
 
-      if (response.status === HTTP_TOO_MANY_REQUESTS) {
+      if (response.status === HTTP_STATUS.TOO_MANY_REQUESTS) {
         const retryMs = parseRetryAfterMs(response);
         retryAfterUntilRef.current = Date.now() + retryMs;
-        setNote("Spotify rate limit reached. Waiting before refreshing.");
+        setNote(POLL_RATE_LIMIT_NOTE);
         scheduleRefresh(retryMs);
 
         return;
@@ -170,8 +295,27 @@ export const useNowPlaying = () => {
         return;
       }
 
-      setView({ data: parsed.data, kind: "ready" });
-      scheduleRefresh(computeNextRefreshMs(parsed.data));
+      const data = fillInSkippedFavoriteStatus(parsed.data, known);
+
+      if (data === null) {
+        knownFavoriteRef.current = null;
+        scheduleRefresh(0);
+
+        return;
+      }
+
+      const serverCheckedFavorite =
+        parsed.data.status === "track" && parsed.data.track.isFavorite !== null;
+
+      if (serverCheckedFavorite && data.status === "track") {
+        knownFavoriteRef.current = toKnownFavorite(
+          data.track.id,
+          data.track.isFavorite
+        );
+      }
+
+      showPolledView({ data, kind: "ready" });
+      scheduleRefresh(computeNextRefreshMs(data));
     } catch {
       if (requestId !== requestSeqRef.current) {
         return;
@@ -181,8 +325,9 @@ export const useNowPlaying = () => {
         kind: "error",
         message: "Could not reach Spotyfav. Check your connection and retry.",
       });
+      scheduleRefresh(ERROR_RETRY_MS);
     }
-  }, [clearScheduledRefresh, scheduleRefresh]);
+  }, [clearScheduledRefresh, scheduleRefresh, showPolledView]);
 
   useEffect(() => {
     refreshRef.current = fetchNowPlaying;
@@ -204,134 +349,128 @@ export const useNowPlaying = () => {
     };
   }, [clearScheduledRefresh, fetchNowPlaying, scheduleRefresh]);
 
-  const toggleFavorite = async (track: NowPlayingTrack) => {
-    if (isMutating) {
+  const runMutation = async <T>(config: MutationConfig<T>) => {
+    if (isMutatingRef.current) {
       return;
     }
 
-    const nextFavorite = !track.isFavorite;
+    isMutatingRef.current = true;
     setIsMutating(true);
     setNote(null);
+    clearScheduledRefresh();
+    const ignoreInFlightPollId = requestSeqRef.current + 1;
+    requestSeqRef.current = ignoreInFlightPollId;
+    config.applyOptimisticUpdate?.();
 
-    setView({
-      data: {
-        status: "track",
-        track: { ...track, isFavorite: nextFavorite },
-      },
-      kind: "ready",
-    });
+    const result = await sendMutation(config.request, config.schema);
+    let nextRefreshMs: number | null = POLL_INTERVAL_MS;
 
-    try {
-      const response = await fetch("/api/spotify/favorites", {
-        body: JSON.stringify({ trackId: track.id }),
-        headers: { "Content-Type": "application/json" },
-        method: nextFavorite ? "PUT" : "DELETE",
-      });
-
-      if (response.status === HTTP_UNAUTHORIZED) {
-        setView({
-          kind: "unauthorized",
-          message: SESSION_EXPIRED_MESSAGE,
-        });
-        setIsMutating(false);
-
-        return;
-      }
-
-      if (response.status === HTTP_TOO_MANY_REQUESTS) {
-        const retryMs = parseRetryAfterMs(response);
-        retryAfterUntilRef.current = Date.now() + retryMs;
-        setView({ data: { status: "track", track }, kind: "ready" });
-        setNote("Spotify rate limit reached. Try again shortly.");
-        setIsMutating(false);
-
-        return;
-      }
-
-      if (!response.ok) {
-        setView({ data: { status: "track", track }, kind: "ready" });
-        setNote("Could not update your favorites. Please try again.");
-        setIsMutating(false);
-
-        return;
-      }
-
-      const parsed = favoriteMutationResponseSchema.safeParse(
-        await response.json()
-      );
-
-      if (parsed.success && parsed.data.skipWarning !== undefined) {
-        setNote(parsed.data.skipWarning);
-      }
-
-      if (parsed.success && parsed.data.skipped === true) {
-        scheduleRefresh(POST_SKIP_SETTLE_MS);
-      } else {
-        void fetchNowPlaying();
-      }
-    } catch {
-      setView({ data: { status: "track", track }, kind: "ready" });
-      setNote("Could not update your favorites. Please try again.");
+    if (result.status === "ok") {
+      nextRefreshMs = config.handleSuccessAndGetRefreshDelayMs(result.data);
+    } else if (result.status === "unauthorized") {
+      setView({ kind: "unauthorized", message: SESSION_EXPIRED_MESSAGE });
+      nextRefreshMs = null;
+    } else if (result.status === "rate-limited") {
+      config.revertOptimisticUpdate?.();
+      retryAfterUntilRef.current = Date.now() + result.retryMs;
+      setNote(MUTATION_RATE_LIMIT_NOTE);
+    } else {
+      config.revertOptimisticUpdate?.();
+      setNote(warningNote(config.failureMessage));
     }
 
+    isMutatingRef.current = false;
     setIsMutating(false);
+
+    if (nextRefreshMs !== null) {
+      scheduleRefresh(nextRefreshMs);
+    }
+  };
+
+  const toggleFavorite = async (track: NowPlayingTrack) => {
+    const nextFavorite = !track.isFavorite;
+
+    await runMutation({
+      applyOptimisticUpdate: () => {
+        setView({
+          data: {
+            status: "track",
+            track: { ...track, isFavorite: nextFavorite },
+          },
+          kind: "ready",
+        });
+      },
+      failureMessage: "Could not update your favorites. Please try again.",
+      handleSuccessAndGetRefreshDelayMs: (data) => {
+        knownFavoriteRef.current = toKnownFavorite(track.id, data.isFavorite);
+
+        if (data.skipWarning !== undefined) {
+          setNote(warningNote(data.skipWarning));
+        }
+
+        return data.skipped === true ? POST_SKIP_SETTLE_MS : 0;
+      },
+      request: async () =>
+        await fetch("/api/spotify/favorites", {
+          body: JSON.stringify({ trackId: track.id }),
+          headers: { "Content-Type": "application/json" },
+          method: nextFavorite ? "PUT" : "DELETE",
+        }),
+      revertOptimisticUpdate: () => {
+        setView({ data: { status: "track", track }, kind: "ready" });
+      },
+      schema: favoriteMutationResponseSchema,
+    });
   };
 
   const skipToNext = async () => {
-    if (isMutating) {
-      return;
-    }
+    await runMutation({
+      failureMessage: "Could not skip to the next song. Please try again.",
+      handleSuccessAndGetRefreshDelayMs: (data) => {
+        if (data.skipped) {
+          return POST_SKIP_SETTLE_MS;
+        }
 
-    setIsMutating(true);
-    setNote(null);
-
-    try {
-      const response = await fetch("/api/spotify/next", { method: "POST" });
-
-      if (response.status === HTTP_UNAUTHORIZED) {
-        setView({
-          kind: "unauthorized",
-          message: SESSION_EXPIRED_MESSAGE,
-        });
-        setIsMutating(false);
-
-        return;
-      }
-
-      if (response.status === HTTP_TOO_MANY_REQUESTS) {
-        const retryMs = parseRetryAfterMs(response);
-        retryAfterUntilRef.current = Date.now() + retryMs;
-        setNote("Spotify rate limit reached. Try again shortly.");
-        setIsMutating(false);
-
-        return;
-      }
-
-      const parsed = response.ok
-        ? skipResponseSchema.safeParse(await response.json())
-        : null;
-
-      if (parsed?.success === true && parsed.data.skipped) {
-        scheduleRefresh(POST_SKIP_SETTLE_MS);
-      } else {
         setNote(
-          parsed?.data?.skipWarning ?? "Could not skip to the next song."
+          warningNote(data.skipWarning ?? "Could not skip to the next song.")
         );
-      }
-    } catch {
-      setNote("Could not skip to the next song. Please try again.");
-    }
 
-    setIsMutating(false);
+        return POLL_INTERVAL_MS;
+      },
+      request: async () => await fetch("/api/spotify/next", { method: "POST" }),
+      schema: skipResponseSchema,
+    });
+  };
+
+  const playFavorites = async () => {
+    await runMutation({
+      failureMessage:
+        "Could not start playing your favorites. Please try again.",
+      handleSuccessAndGetRefreshDelayMs: (data) => {
+        if (data.started) {
+          return POST_PLAY_SETTLE_MS;
+        }
+
+        setNote(
+          warningNote(data.warning ?? "Could not start playing your favorites.")
+        );
+
+        return POLL_INTERVAL_MS;
+      },
+      request: async () =>
+        await fetch("/api/spotify/play-favorites", { method: "POST" }),
+      schema: startPlaybackResponseSchema,
+    });
   };
 
   return {
+    note: note?.message ?? null,
+    refresh: fetchNowPlaying,
     clearScheduledRefresh,
     isMutating,
-    note,
+    playFavorites,
     skipToNext,
     toggleFavorite,
     view,
-    refresh: fetchNowPlaying,
   };
 };
