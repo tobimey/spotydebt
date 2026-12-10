@@ -20,8 +20,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  description: "Clean up your Spotify favorites while you listen.",
   title: "Spotyfav",
-  description: "Spotyfav application",
 };
 
 /**

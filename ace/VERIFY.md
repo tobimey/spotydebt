@@ -16,9 +16,16 @@ pnpm build
 
 ## Run the app
 
-`pnpm dev` serves the app at http://localhost:3000 (ready when the page responds).
+`pnpm dev` serves the app at http://127.0.0.1:3000 (ready when the page responds).
 
-Spotify sign-in needs `.env.local` with the Spotify developer app credentials and Better Auth settings (list the exact variable names here once Better Auth is added). Without them, only signed-out pages can be checked.
+Spotify sign-in needs `.env.local` with:
+
+- `SPOTIFY_CLIENT_ID`
+- `SPOTIFY_CLIENT_SECRET`
+- `BETTER_AUTH_SECRET`
+- `BETTER_AUTH_URL` (`http://127.0.0.1:3000` in dev; Spotify rejects `localhost`)
+
+Without them, only signed-out pages and `/api/auth/*` can be checked.
 
 ## Check behavior
 
